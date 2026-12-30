@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-import base64, re, sys, urllib.request
+"""Merge public US nodes, TCP-filter, keep fastest 100.
+Real proxy check must be done in v2rayNG (test latency tests all at once);
+TCP reachable != proxy usable, so the list is capped at 100, not 1260."""
+import base64, re, sys, urllib.request, socket, time, concurrent.futures
 SOURCES = [
  "https://github.com/Au1rxx/free-vpn-subscriptions/raw/main/output/by-country/v2ray-base64-US.txt",
  "https://raw.githubusercontent.com/free-nodes/v2rayfree/main/sub",
@@ -13,7 +16,6 @@ def fetch(url):
 def decode_lines(data):
     text = data.decode("utf-8", "ignore").strip()
     lines = []
-    # try whole-file base64
     try:
         dec = base64.b64decode(text + "=" * (-len(text) % 4)).decode("utf-8", "ignore")
         if "\n" in dec and ("://" in dec):
@@ -23,29 +25,39 @@ def decode_lines(data):
     for l in text.splitlines():
         l=l.strip()
         if not l: continue
-        if "://" in l:
-            lines.append(l)
+        if "://" in l: lines.append(l)
         else:
             try:
                 dec = base64.b64decode(l + "=" * (-len(l) % 4)).decode("utf-8","ignore").strip()
                 if "://" in dec: lines.append(dec)
             except Exception: pass
     return lines
+def hostport(l):
+    m=re.search(r"@([^:/]+):(\d+)", l)
+    return (m.group(1), int(m.group(2))) if m else None
+def tcp_test(l):
+    p=hostport(l)
+    if not p: return None
+    t=time.time()
+    try:
+        s=socket.create_connection(p, timeout=3); s.close(); return (time.time()-t, l)
+    except Exception: return None
 seen=set(); out=[]
 for url in SOURCES:
     try:
         lines = decode_lines(fetch(url))
-        print(f"{url}: {len(lines)} lines", file=sys.stderr)
+        print(f"{url}: {len(lines)}", file=sys.stderr)
         for l in lines:
-            # keep US-tagged, or if source is US-only file keep all
-            if "Au1rxx" in url and "US" in url:
-                keep=True
-            else:
-                keep=bool(US.search(l))
+            keep = ("Au1rxx" in url and "US" in url) or bool(US.search(l))
             if keep and l not in seen:
                 seen.add(l); out.append(l)
     except Exception as e:
         print(f"FAIL {url}: {e}", file=sys.stderr)
-print(f"total US: {len(out)}", file=sys.stderr)
-open("us-nodes.txt","w").write(base64.b64encode("\n".join(out).encode()).decode()+"\n")
-open("us-nodes-plain.txt","w").write("\n".join(out)+"\n")
+print(f"merged: {len(out)}", file=sys.stderr)
+with concurrent.futures.ThreadPoolExecutor(max_workers=50) as ex:
+    res=[r for r in ex.map(tcp_test, out) if r]
+res.sort(key=lambda x: x[0])
+keep=[l for _,l in res[:100]]
+print(f"tcp reachable: {len(res)}, kept: {len(keep)}", file=sys.stderr)
+open("us-nodes.txt","w").write(base64.b64encode("\n".join(keep).encode()).decode()+"\n")
+open("us-nodes-plain.txt","w").write("\n".join(keep)+"\n")
